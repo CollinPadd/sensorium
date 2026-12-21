@@ -128,6 +128,13 @@ def _build(name: str, settings: dict[str, Any]) -> Transport | None:
         from sensorium.transports.mdns import MdnsTransport
 
         return MdnsTransport()
+    if name == "material":
+        from pathlib import Path
+
+        from sensorium.transports.material import MaterialTransport
+
+        root = settings.get("material_root")
+        return MaterialTransport(Path(root)) if root else None
     if name == "mqtt":
         from sensorium.transports.mqtt import MqttTransport
 

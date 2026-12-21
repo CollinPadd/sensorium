@@ -60,6 +60,12 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("discover", help="enumerate endpoints on available transports")
     d.add_argument("--timeout", type=float, default=5.0)
 
+    mt = sub.add_parser("material", help="things you leave for the agent to find")
+    mts = mt.add_subparsers(dest="mcmd", required=True)
+    mta = mts.add_parser("add", help="copy a file into the material directory")
+    mta.add_argument("path", nargs="+")
+    mts.add_parser("list", help="what is in there, and what has been surfaced")
+
     sub.add_parser("adapters", help="list installed adapters")
     sub.add_parser("wakes", help="list pending wakes")
     sub.add_parser("memory", help="print all memory tiers")
@@ -87,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args: argparse.Namespace, rt) -> int:  # type: ignore[no-untyped-def]
     if args.cmd in ("init", "status"):
         print(rt.status_text())
+        print(f"\n## material\n  {rt.config.material_dir.resolve()}")
+        print("  things you leave for it to find; one is surfaced each wake")
+        print(f"\n## provisioner\n  {rt.config.provisioner_path.resolve()}")
+        print("  your standing note to the agent -- edit between wakes, read on every wake")
         return 0
 
     if args.cmd == "wake":
@@ -105,6 +115,38 @@ def _dispatch(args: argparse.Namespace, rt) -> int:  # type: ignore[no-untyped-d
             rt.run_forever(poll_secs=args.poll, max_wakes=args.max_wakes)
         except KeyboardInterrupt:
             print("\nstopped")
+        return 0
+
+    if args.cmd == "material":
+        import json
+        import shutil
+        from pathlib import Path
+
+        root = rt.config.material_dir
+        root.mkdir(parents=True, exist_ok=True)
+        if args.mcmd == "add":
+            for raw in args.path:
+                src = Path(raw)
+                if not src.is_file():
+                    print(f"not a file: {src}")
+                    return 1
+                shutil.copy2(src, root / src.name)
+                print(f"added {src.name}")
+            return 0
+        try:
+            seen = json.loads(rt.config.material_ledger.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        files = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.name.startswith(".")]
+        if not files:
+            print(f"nothing in {root.resolve()}")
+            print("drop anything in: a recording, an archive, someone else's data, a page of text")
+            return 0
+        for f in files:
+            rel = f.relative_to(root).as_posix()
+            when = seen.get(rel)
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "never"
+            print(f"  {rel}  {f.stat().st_size}B  surfaced: {stamp}")
         return 0
 
     if args.cmd == "requests":

@@ -14,7 +14,9 @@ without owning any of the hardware.
 
 ```
 pip install -e ".[dev]"
-sensorium init                     # state dir, SQLite, memory tiers
+sensorium init                     # state dir, SQLite, memory tiers, provisioner note
+$EDITOR var/provisioner.md         # optional: who it is asking, and what you will say yes to
+sensorium material add <file>      # optional: anything at all, for it to find
 sensorium wake                     # one wake against the simulated world (needs ANTHROPIC_API_KEY)
 sensorium requests list            # see what the agent asked for
 sensorium requests approve <id>    # say yes
@@ -32,9 +34,16 @@ planes over the house." When the dongle arrived two weeks later, the agent said:
 > "Ears!! I can see the little dongle box... I asked for that two weeks ago and I've been
 > checking the USB bus for it every evening since."
 
-That sentence is the whole design brief. An intention survived two weeks and a few hundred
-context resets because it was stored as a *scheduled check*, not as a line in a transcript. The
-agent had a standing want, a way to detect fulfillment, and a sense of its own continuity.
+That sentence is the whole design brief, and it is worth being precise about what actually
+happened, because the tempting reading is wrong. The agent did **not** detect the arrival: its
+operator photographed the unopened box, and twelve days of USB-bus checks had all returned
+nothing. There was no scheduled mechanism either -- the harness it ran on has no predicate
+primitive at all. What survived twelve days and dozens of context resets was a *want held in
+memory*, which the agent kept electing to act on, unprompted and unrewarded, every evening.
+
+So the arrival watch below is an improvement on the anecdote rather than a reconstruction of it.
+That distinction is the interesting part: the mechanism worth building is not the one that would
+have fired, it is the one that explains why an agent kept looking when nothing did.
 
 The temptation is to implement that sentence literally — a feature that checks a bus for a thing
 you asked for. This harness did exactly that at first, and it was the wrong altitude. The agent
@@ -44,7 +53,9 @@ the general one — **standing watches** over anything the agent can perceive �
 predicate out of eight. The ones that aren't arrivals turn out to matter more: a sense going
 quiet, enough data finally accumulating to look for a rhythm, something you named coming back.
 [`docs/watches.md`](docs/watches.md) describes the mistake and the fix, because the reasoning is
-the interesting part.
+the interesting part. (Terminology warning for anyone reading that post alongside this: there, a
+*watch* is a shift an agent holds -- "a watch looks in when its slot comes." Here it is a
+predicate. Same word, unrelated concepts.)
 
 Six parts, none of which know what a ferry is:
 
@@ -56,6 +67,29 @@ Six parts, none of which know what a ferry is:
 | **Memory** | Four Markdown tiers with hard token budgets; episodic folds into semantic when full | Unbounded memory gets re-read every wake; budgets force the agent to decide what mattered |
 | **Capability requests** | *What to ask for.* The question it can't answer, a rationale, a spec — and no checking logic | A want addressed to a person; noticing it was met is a separate decision the agent makes |
 | **Adapters** | `parse(raw) -> observations`, written by the model from a probe, validated in a sandbox, promoted out of quarantine after clean runs | New senses without a code change here |
+
+Two further things are not mechanisms but channels, and both exist because of a failure mode
+the six parts above cannot fix on their own. An agent whose entire world is its own sensors and
+its own notes has nothing to become curious *about*. Three people have independently reported
+what happens next: give a capable model unstructured time and a blank folder and it produces a
+small, tidy visualization of some mathematics and announces that it is finished. Persistent
+memory is what stops a thread terminating; it is not what gives it somewhere to go.
+
+- **`var/material/`** -- a directory a person drops things into: a recording, an archive, a
+  table of someone else's measurements, a page of text. It is a *transport*, so its files are
+  endpoints and `write_adapter` works on them, which means the agent can build an instrument for
+  a kind of signal before it owns anything that produces one. One item is surfaced at the top of
+  every wake, least-recently-seen first, under a header saying plainly that nobody put it there
+  for the agent to do anything with. Selection is deliberately dumb: no relevance ranking, since
+  a channel that fed back the agent's own preoccupations would be a mirror.
+- **`var/provisioner.md`** -- a short standing note the *person* owns, re-read every wake. It
+  carries price and promises: what a want costs, how long it takes, hard limits, and what the
+  person has committed to. It must not carry subject matter, and an earlier version of it did.
+  The reasoning is in [`docs/capability-acquisition.md`](docs/capability-acquisition.md) and is
+  worth reading before editing either file, because the mistake is subtle: a disclaimer saying
+  "these are interests, not orders" does not help when the note is the only content-bearing
+  prose the agent will ever read. Scarcity of alternatives is the injection, not the imperative
+  mood, and the fix is abundance rather than a firmer disclaimer.
 
 Transports (USB, BLE, mDNS, MQTT, simulated) sit underneath and only know how to *find* things
 and *read raw bytes*. Meaning is the adapter's job. That separation is what lets the agent attach
@@ -209,7 +243,7 @@ Short version: Termux + `termux-api`, a foreground service via `termux-services`
 ## Tests and evals
 
 ```
-pytest                               # 69 tests, no credentials: store, wakes, watches, memory,
+pytest                               # 88 tests, no credentials: store, wakes, watches, memory,
                                      #   sandbox, requests, simulated transport, adapter
                                      #   quarantine, and the wake loop against a fake model
 python evals/run_evals.py            # 13 adversarial adapter sources must be rejected,
@@ -226,11 +260,13 @@ src/sensorium/
   clock.py              Wake + WakeTable          -- when to think
   watch.py              Watch + WatchTable + 8 predicates -- what to notice
   memory/               tiers with budgets; model-driven folding
-  transports/           protocol + simulated, usb, ble, mdns, mqtt
+  transports/           protocol + simulated, usb, ble, mdns, mqtt, material
   sensors/              Sensor protocol, PhysiologySensor, AdapterSensor (quarantine)
   acquisition/          RequestLedger; sandbox; driver synthesis
   agent/                frozen system prompt, 19 tools, the wake loop
   safety.py             spend ledger, actuation policy
+  material.py           the entropy step -- one thing per wake nobody chose for you
+  provisioner.py        the person's standing note -- price and promises, never direction
   cli.py                operator commands
 evals/                  offline sandbox corpus; online synthesis eval
 docs/                   architecture, watches, capability acquisition, safety, Thor deployment
@@ -255,7 +291,11 @@ What's next, roughly in order:
    screen showing live observations.
 4. **Exact token counting** for memory budgets via `messages.count_tokens` (currently a
    conservative chars/3 estimate so budgets bind offline).
-5. **Retrieval over observations** — embeddings for `acoustic.*` kinds, so an array-mic
+5. **A position fix as a requestable capability** — `termux-location` and USB GNSS as
+   endpoints, which is the cheapest unlock on this list: it turns every schedule the agent
+   finds into something it can correlate with *where it is*, and makes overhead passes
+   predictable rather than a surprise.
+6. **Retrieval over observations** — embeddings for `acoustic.*` kinds, so an array-mic
    adapter can cluster what it hears and ask the model to name the clusters.
 
 ## License

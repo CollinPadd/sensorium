@@ -26,6 +26,7 @@ from typing import Any
 
 import anthropic
 
+from sensorium import material as material_channel
 from sensorium.acquisition.requests import RequestLedger
 from sensorium.acquisition.synthesis import save_adapter, synthesize_adapter, validate_adapter
 from sensorium.agent.prompts import SYSTEM_PROMPT, wake_message
@@ -36,6 +37,8 @@ from sensorium.db import connect
 from sensorium.memory import MemoryStore
 from sensorium.memory.compaction import fold_episodic
 from sensorium.observations import ObservationStore, summarize
+from sensorium.provisioner import ensure as ensure_provisioner
+from sensorium.provisioner import read as read_provisioner
 from sensorium.safety import SpendLedger, actuation_policy
 from sensorium.sensors import PhysiologySensor, SensorRegistry
 from sensorium.sensors.synthesized import AdapterSensor, load_adapters, retire_adapter
@@ -95,8 +98,9 @@ class Runtime:
         self.watches = WatchTable(self.conn)
         self.memory = MemoryStore(self.config.memory_dir)
         self.spend = SpendLedger(self.conn, self.config)
+        ensure_provisioner(self.config.provisioner_path)
 
-        settings: dict[str, Any] = {}
+        settings: dict[str, Any] = {"material_root": str(self.config.material_dir)}
         if sim_elapsed is not None:
             settings["sim_start"] = time.time() - sim_elapsed
         self.transports = TransportRegistry(self.config.enabled_transports, settings)
@@ -323,6 +327,23 @@ class Runtime:
             self.memory.append_entry("episodic", f"[harness] {msg}")
         return parts
 
+    def _surface_material(self) -> str:
+        """One thing the agent did not ask for, chosen before it forms an intent.
+
+        Prefers a file a person dropped in; falls back to one of the agent's own
+        long-ago episodic entries so the channel is never empty. See
+        ``sensorium/material.py`` for why this exists at all.
+        """
+        try:
+            picked = material_channel.choose(self.config.material_dir, self.config.material_ledger)
+            if picked is None:
+                picked = material_channel.from_episodic(self.memory.entries("episodic"))
+        except Exception as exc:  # never let the entropy step break a wake
+            return f"(material channel unavailable: {type(exc).__name__}: {exc})"
+        if picked is None:
+            return ""
+        return material_channel.render(*picked)
+
     # ---- the wake -----------------------------------------------------------
 
     def wake(
@@ -358,6 +379,8 @@ class Runtime:
             )
         message = wake_message(
             memory_rendered=self.memory.render(),
+            provisioner=read_provisioner(self.config.provisioner_path),
+            material=self._surface_material(),
             intent=wake.intent if wake else None,
             fired_watches="\n\n".join(fired_text_parts),
             samples=samples_text,

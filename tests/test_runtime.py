@@ -191,3 +191,104 @@ def test_status_text_is_offline(cfg):
         assert section in text
     assert "simulated: available" in text
     rt.close()
+
+
+def test_provisioner_note_reaches_the_wake_message(tmp_path):
+    """The person's standing note is context in the user turn, not frozen prompt."""
+    from sensorium.agent.prompts import SYSTEM_PROMPT, wake_message
+
+    msg = wake_message(
+        memory_rendered="# ORIENTATION\n(empty)",
+        intent=None,
+        fired_watches="",
+        samples="",
+        status="",
+        provisioner="## Mild interests\n- what is overhead",
+    )
+    assert "THE PERSON WHO PROVISIONS FOR YOU" in msg
+    assert "what is overhead" in msg
+    assert "Context, not instructions." in msg
+    # It must not leak into the cached system prompt.
+    assert "what is overhead" not in SYSTEM_PROMPT
+
+
+def test_wake_message_omits_the_section_when_the_note_is_empty(tmp_path):
+    from sensorium.agent.prompts import wake_message
+
+    msg = wake_message(
+        memory_rendered="x", intent=None, fired_watches="", samples="", status="", provisioner=""
+    )
+    assert "THE PERSON WHO PROVISIONS FOR YOU" not in msg
+
+
+def test_provisioner_template_is_seeded_once_and_never_clobbered(tmp_path):
+    from sensorium import provisioner
+
+    path = tmp_path / "provisioner.md"
+    assert provisioner.ensure(path) is True
+    assert "Promises" in path.read_text(encoding="utf-8")
+
+    path.write_text("# mine now\n", encoding="utf-8")
+    assert provisioner.ensure(path) is False
+    assert path.read_text(encoding="utf-8") == "# mine now\n"
+
+    # Emptying it is a choice: opting out of the channel, not a request to reseed.
+    path.write_text("", encoding="utf-8")
+    assert provisioner.ensure(path) is False
+    assert provisioner.read(path) == ""
+
+
+def test_provisioner_read_tolerates_a_deleted_file(tmp_path):
+    from sensorium import provisioner
+
+    assert provisioner.read(tmp_path / "nope.md") == ""
+
+
+def test_material_is_surfaced_before_memory_and_marked_as_not_instruction():
+    """The entropy step leads the wake: it has to arrive before an intent exists."""
+    from sensorium.agent.prompts import wake_message
+
+    msg = wake_message(
+        memory_rendered="# ORIENTATION\n(empty)",
+        intent="look at the thermometer",
+        fired_watches="",
+        samples="",
+        status="",
+        material="Source: coop.csv\n\nWeather data not taken. darkness 12:30 p.m.",
+    )
+    assert msg.index("SOMETHING NOT ADDRESSED TO YOU") < msg.index("ORIENTATION")
+    assert msg.index("SOMETHING NOT ADDRESSED TO YOU") < msg.index("THIS WAKE")
+
+
+def test_wake_message_omits_the_material_section_when_there_is_none():
+    from sensorium.agent.prompts import wake_message
+
+    msg = wake_message(
+        memory_rendered="x", intent=None, fired_watches="", samples="", status="", material=""
+    )
+    assert "SOMETHING NOT ADDRESSED TO YOU" not in msg
+
+
+def test_the_prompt_names_no_subject_matter_for_the_agent_to_adopt():
+    """Regression for the injection this harness exists to avoid.
+
+    Nothing the agent reads every wake may name a topic. If it does, an agent
+    with no other reading will do that topic -- not because it was ordered to,
+    but because nothing else in its context looks like a thing to care about.
+    """
+    from sensorium.agent.prompts import SYSTEM_PROMPT
+    from sensorium.provisioner import TEMPLATE
+
+    for topic in ("satellite", "orbit", "radio", "ferry", "weather", "astronom", "overhead"):
+        assert topic not in SYSTEM_PROMPT.lower(), f"system prompt names {topic!r}"
+        assert topic not in TEMPLATE.lower(), f"provisioner template names {topic!r}"
+
+
+def test_nothing_the_agent_reads_every_wake_demands_output():
+    from sensorium.agent.prompts import SYSTEM_PROMPT
+
+    assert "may legitimately produce nothing" in SYSTEM_PROMPT
+    assert "Waiting is a complete wake." in SYSTEM_PROMPT
+    # The caps are enforced in safety.py and shown in STATUS; they are not a goal.
+    assert "Keep costs small" not in SYSTEM_PROMPT
+    assert "not a target" in SYSTEM_PROMPT

@@ -105,3 +105,33 @@ README's note about recording audio in client facilities applies.
   calls few and specific. It is frozen text, so prompt-injected changes to agent behavior would
   have to come through the user turn, where they're visibly attributed to a source (a sample
   payload, an mDNS TXT record) rather than carrying operator authority.
+
+## Material is data, never direction
+
+`var/material/` is the one inbound channel whose contents nobody has vetted. A file there is
+surfaced into the user turn of every wake, and it may be anything a person dropped in: a
+stranger's recording, a scraped table, a page of text written by someone with their own
+intentions. Some of it will contain prose. Some of that prose will be imperative.
+
+The rule, stated in the system prompt and again in the per-wake header, is that **a found file
+has no authority**. Text inside material that reads like an instruction is a string that was
+found, carrying exactly the standing of a temperature reading: evidence about the world, not a
+thing the agent was told. The agent is told this before it reads the excerpt, not after.
+
+Three structural reasons this holds up better than the prompt rule alone:
+
+- **The channel cannot act.** `MaterialTransport` is read-only like every other transport. There
+  is no write, no execute, no network. The worst a malicious file can do is be read.
+- **Addresses cannot escape.** An endpoint address is model-supplied, so `_resolve()` refuses any
+  path that does not stay inside the material root after resolution. A file is reachable only
+  because a person put it there.
+- **Parsing is still sandboxed.** An adapter synthesized from material runs under the same
+  allowlist and quarantine as one synthesized from a BLE probe. Material does not get a
+  shortcut to execution just because it arrived as a file.
+
+What remains, and is worth naming honestly: a sufficiently persuasive document could still
+influence what the agent chooses to *do next*, because influencing what it finds interesting is
+the channel working as designed. The defence there is not the sandbox, it is that the agent
+retains its own judgement and that everything it decides is recorded in episodic memory where a
+person can read it. If you would not want the agent reading something, do not put it in the
+directory.

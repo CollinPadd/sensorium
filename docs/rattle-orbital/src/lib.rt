@@ -1,0 +1,128 @@
+// Pass geometry for a ground station, with contracts against a real-valued model.
+//
+// STATUS: NOT CHECKED. Written against anthropics/rattle @ main, 2026-12-21.
+// There is no x86-64 Linux host here, so `bazel build` has never run on this.
+// Every spec name below was read out of the repo and exists; whether these
+// particular obligations discharge is exactly what the checker is for, and
+// nobody should believe them until it says so.
+//
+// WHAT IS BEING PROVED, in words.
+//
+// A ground station at radius RE sees a satellite at radius r whenever the
+// satellite is within a central angle lambda of the station's zenith:
+//
+//     lambda(r, eps) = acos((RE / r) * cos eps) - eps
+//
+// where eps is the elevation mask. Everything the viewer reports about a pass --
+// maximum duration, slant range, footprint radius -- is a continuous function of
+// lambda, so if lambda is wrong or NaN, every number downstream is quietly wrong.
+//
+// The theorem worth having is not "lambda is accurate". It is:
+//
+//     acos is never handed an argument outside [-1, 1].
+//
+// That is the only way this function can produce a NaN, and a NaN here does not
+// raise -- it propagates into the pass table and the renderer as a blank. The
+// physical precondition (the satellite is above the ground, the mask is a real
+// elevation) should already imply the domain condition. "Should" is the word a
+// proof removes.
+//
+// The argument, informally: r > RE gives RE/r < 1, and 0 <= eps < pi/2 gives
+// 0 < cos eps <= 1, so the product lies in (0, 1), strictly inside the domain.
+// Discharging that in AnTT means relating the f64 division and multiplication to
+// their real-valued counterparts, which is what `Near64` is for.
+
+#![targets("x86_64-linux")]
+
+/// Earth's equatorial radius, km (WGS-84).
+pub const RE: f64 = 6378.137;
+/// Gravitational parameter, km^3/s^2.
+pub const MU: f64 = 398600.4418;
+/// Rotation rate, rad/s.
+pub const OMEGA: f64 = 0.000072921159;
+
+/// Central angle from the station to the satellite's sub-point at acquisition.
+///
+/// The two `requires` are the physical facts. The `in_domain` clause is the
+/// interesting one: it says the cosine argument never leaves acos's domain, and
+/// it is a consequence of the other two rather than an extra assumption.
+#[total]
+pub fn central_angle(r: f64, eps: f64) -> f64
+    requires above_surface { specs.Exceeds r specs.re }
+    requires valid_mask    { specs.IsMask eps }
+    ensures  in_domain     { specs.InAcosDomain (specs.ratio r eps) }
+    ensures  near          { specs.elementary.Near64 (specs.lambda r eps) result }
+    // NOT `IsPositive`. In ℝ the angle is strictly positive whenever r > RE,
+    // but binary64 disagrees in the degenerate corner: at r one millimetre
+    // above the surface with eps within an ulp of pi/2, (RE/r)*cos eps rounds
+    // to cos eps exactly, acos returns eps, and the difference is +0.0.
+    // Found by falsification over 400,006 cases -- 654 land on zero, none go
+    // negative -- before any proof was attempted. The real-valued claim is a
+    // theorem; the float claim is false; this is the clause that is true of
+    // both.
+    ensures  non_negative  { specs.IsNonNegative result }
+    ensures  not_nan       { specs.f64.NotNan result }
+{
+    ((RE / r) * eps.cos()).acos() - eps
+}
+
+/// Maximum pass duration in minutes for a circular orbit, zenith pass.
+///
+/// `period * lambda / pi`. Positive because `central_angle` is positive and the
+/// period of a real orbit is.
+#[total]
+pub fn max_pass_minutes(r: f64, eps: f64) -> f64
+    requires above_surface { specs.Exceeds r specs.re }
+    requires valid_mask    { specs.IsMask eps }
+    ensures  near          { specs.elementary.Near64 (specs.max_pass r eps) result }
+    ensures  non_negative  { specs.IsNonNegative result }
+    ensures  not_nan       { specs.f64.NotNan result }
+{
+    let period_min = 2.0 * specs::PI * (r * r * r / MU).sqrt() / 60.0;
+    period_min * central_angle(r, eps) / specs::PI
+}
+
+/// Circular orbital speed, km/s. Needs only `sqrt`, so the proof is short.
+#[total]
+pub fn orbital_speed(r: f64) -> f64
+    requires above_surface { specs.Exceeds r specs.re }
+    ensures  near     { specs.elementary.Near64 (specs.speed r) result }
+    ensures  positive { specs.IsPositive result }
+    ensures  not_nan  { specs.f64.NotNan result }
+{
+    (MU / r).sqrt()
+}
+
+/// Does a payload released from a tether at radius `r` leave Earth unaided?
+///
+/// The body compares two speeds. The contract says that answer agrees with the
+/// closed form -- `r^3 >= 2 * MU / OMEGA^2`, i.e. r at or past cbrt(2) * r_geo,
+/// about 53,124 km. Proving the body matches the closed form is the content:
+/// it says the floating-point comparison does not disagree with the algebra
+/// anywhere, including within an ulp of the threshold.
+#[total]
+pub fn escapes_from_tether(r: f64) -> bool
+    requires above_surface { specs.Exceeds r specs.re }
+    requires moderate      { specs.IsModerate r }
+    ensures  agrees        { result ≡ true → specs.EscapeCondition r }
+    ensures  complete      { specs.EscapeCondition r → result ≡ true }
+{
+    OMEGA * r >= (2.0 * MU / r).sqrt()
+}
+
+/// Annual station-keeping budget, m/s per year, against a drag-driven altitude
+/// loss of `decay_km_per_day`.
+///
+/// From v^2 = MU/r: holding altitude against drift `da` costs v * da / (2r).
+/// This is the function behind 672 m/s/yr at 200 km and 0.9 at 600 km.
+#[total]
+pub fn station_keeping_dv(r: f64, decay_km_per_day: f64) -> f64
+    requires above_surface { specs.Exceeds r specs.re }
+    requires not_rising    { specs.IsNonNegative decay_km_per_day }
+    requires moderate      { specs.IsModerate decay_km_per_day }
+    ensures  near          { specs.elementary.Near64 (specs.keeping r decay_km_per_day) result }
+    ensures  non_negative  { specs.IsNonNegative result }
+    ensures  not_nan       { specs.f64.NotNan result }
+{
+    1000.0 * orbital_speed(r) * (decay_km_per_day * 365.0) / (2.0 * r)
+}

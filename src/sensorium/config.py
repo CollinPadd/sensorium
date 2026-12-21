@@ -40,7 +40,14 @@ class Config:
 
     # Transports the agent may use at all. Anything not listed here is invisible
     # to it, including for discovery.
-    enabled_transports: tuple[str, ...] = ("simulated", "usb", "mdns", "ble", "mqtt")
+    enabled_transports: tuple[str, ...] = (
+        "simulated",
+        "usb",
+        "mdns",
+        "ble",
+        "mqtt",
+        "material",
+    )
 
     # Actuation (writing to a device rather than reading from it) is off by
     # default and granted per capability, never globally.
@@ -62,8 +69,22 @@ class Config:
     def adapters_dir(self) -> Path:
         return self.root / "adapters"
 
+    @property
+    def material_dir(self) -> Path:
+        """Things a person dropped in. Theirs to fill; the agent only reads."""
+        return self.root / "material"
+
+    @property
+    def material_ledger(self) -> Path:
+        return self.root / "material_seen.json"
+
+    @property
+    def provisioner_path(self) -> Path:
+        """The person's standing note. Theirs to edit; the agent only reads it."""
+        return self.root / "provisioner.md"
+
     def ensure_dirs(self) -> None:
-        for p in (self.root, self.memory_dir, self.adapters_dir):
+        for p in (self.root, self.memory_dir, self.adapters_dir, self.material_dir):
             p.mkdir(parents=True, exist_ok=True)
 
     def estimate_usd(self, input_tokens: int, output_tokens: int) -> float:

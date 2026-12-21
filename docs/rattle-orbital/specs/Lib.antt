@@ -1,0 +1,130 @@
+-- The reference model for pass geometry, in ℝ.
+--
+-- STATUS: NOT CHECKED. Import paths follow the shapes in
+-- rattle/tests/programs/quadratic/roots/specs/Lib.antt and
+-- rattle/library/core/specs/Numbers/Elementary/Functions.antt, both read from
+-- the repo at main on 2026-12-21. They have not been elaborated.
+--
+-- The point of this file is the separation it enforces. Everything here is a
+-- real number: `lambda` is THE central angle, computed in ℝ with no rounding
+-- anywhere. The .rt file computes an f64, and its contract says only that the
+-- f64 is `Near64` to this. So the question "is the algorithm right?" splits
+-- cleanly in two:
+--
+--   1. Is the model right?  -- a question about orbital mechanics, settled by
+--      reading this file against a textbook. No proof assistant helps.
+--   2. Does the code compute the model?  -- a question about floating point,
+--      settled by the checker.
+--
+-- Conflating those two is how numerical code goes wrong, and the file boundary
+-- is what stops it.
+
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, is_nan
+from RattleIntegers.Integer use pos
+from RattleReals.Analysis.Trig use acos, cos
+from RattleReals.Order use ◌<◌, ◌≤◌
+from RattleReals.Real use sqrt, ℝ, 𝟘, 𝟙
+from std.Bool use false, true
+from std.Path use ◌≡◌
+
+-- ---- Constants, as reals. -------------------------------------------------
+
+abbrev pub re : ℝ
+re = 6378.137
+
+abbrev pub mu : ℝ
+mu = 398600.4418
+
+abbrev pub omega : ℝ
+omega = 0.000072921159
+
+abbrev pub pi : ℝ
+pi = 3.14159265358979323846
+
+-- ---- Preconditions, as propositions. --------------------------------------
+
+-- A radius outside the planet. Strict: a satellite at exactly RE is on the
+-- ground, and the division below would give a ratio of exactly one, putting
+-- acos at the boundary where its derivative is unbounded.
+abbrev pub Exceeds : Float → ℝ → Type 0
+Exceeds x bound = bound ◌<◌ real x
+
+-- An elevation mask is an angle in [0, pi/2). The upper bound is open: at
+-- exactly pi/2 the station is looking straight up and no pass has width.
+abbrev pub IsMask : Float → Type 0
+IsMask eps = (𝟘 ◌≤◌ real eps) × (real eps ◌<◌ pi / 2)
+
+abbrev pub IsPositive : Float → Type 0
+IsPositive x = 𝟘 ◌<◌ real x
+
+abbrev pub IsNonNegative : Float → Type 0
+IsNonNegative x = 𝟘 ◌≤◌ real x
+
+-- ---- The thing actually being proved. -------------------------------------
+
+-- The argument handed to acos.
+abbrev pub ratio : Float → Float → ℝ
+ratio r eps = (re / real r) * cos (real eps)
+
+-- acos is defined on [-1, 1] and nowhere else. Every NaN this module could
+-- produce comes from violating this, which is why it is a named clause in the
+-- .rt file rather than a comment.
+--
+-- It should follow from `Exceeds r re` and `IsMask eps`:
+--   r > re           gives  0 < re/r < 1
+--   0 <= eps < pi/2  gives  0 < cos eps <= 1
+--   product of two values in (0, 1]  lies in (0, 1)  ⊂  [-1, 1]
+--
+-- That is the proof to write in proofs/Lib.antt. It is three steps in ℝ and
+-- then the work of relating the f64 division and multiplication to them.
+abbrev pub InAcosDomain : ℝ → Type 0
+InAcosDomain x = (negate 𝟙 ◌≤◌ x) × (x ◌≤◌ 𝟙)
+
+-- A note on strictness, paid for by a failed falsification run.
+--
+-- In ℝ, lambda is strictly positive whenever r > re and eps < pi/2:
+--   lambda > 0  ⟺  acos (k * cos eps) > eps        (k = re/r)
+--               ⟺  k * cos eps < cos eps            (acos is decreasing)
+--               ⟺  k < 1                            (cos eps > 0)
+--               ⟺  r > re
+-- which is the precondition. So `𝟘 ◌<◌ lambda r eps` is a theorem of this file.
+--
+-- It is NOT a theorem of the implementation. Searching 400,006 (r, eps) pairs
+-- found 654 where the f64 result is exactly +0.0 and none where it is negative:
+-- at r a millimetre above the surface and eps an ulp below pi/2, the product
+-- (re/r) * cos eps rounds to cos eps, acos returns eps, and the subtraction
+-- cancels. The contract therefore claims non-negativity, which holds of both,
+-- and this comment records why the stronger clause was dropped rather than
+-- leaving a future reader to rediscover it in AnTT.
+
+-- ---- The model. -----------------------------------------------------------
+
+-- Central angle from station zenith to the satellite's sub-point at the moment
+-- it clears the elevation mask. Standard spherical geometry.
+abbrev pub lambda : Float → Float → ℝ
+lambda r eps = acos (ratio r eps) - real eps
+
+abbrev pub speed : Float → ℝ
+speed r = sqrt (mu / real r)
+
+abbrev pub period_minutes : Float → ℝ
+period_minutes r =
+  2 * pi * sqrt ((real r * real r * real r) / mu) / 60
+
+-- A zenith pass covers 2*lambda of central angle out of 2*pi per revolution.
+abbrev pub max_pass : Float → Float → ℝ
+max_pass r eps = period_minutes r * lambda r eps / pi
+
+-- Holding altitude against a drift of `da` per year costs v * da / (2r).
+-- Differentiating v = sqrt(mu/r) gives dv/da = -v/(2r); the sign is dropped
+-- because the question is how much is spent, not which way.
+abbrev pub keeping : Float → Float → ℝ
+keeping r decay = 1000 * speed r * (real decay * 365) / (2 * real r)
+
+-- A tether tip at radius r moves at omega*r. It escapes exactly when that
+-- reaches escape speed, i.e. when omega^2 * r^2 >= 2*mu/r, i.e. r^3 >= 2*mu/omega^2.
+-- Stated multiplicatively so no cube root is needed.
+abbrev pub EscapeCondition : Float → Type 0
+EscapeCondition r =
+  (2 * mu) ◌≤◌ (omega * omega * real r * real r * real r)
