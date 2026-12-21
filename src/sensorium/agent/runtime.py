@@ -3,12 +3,13 @@
 A wake, in order:
 
 1. Refuse if today's spend cap is already reached.
-2. Discover endpoints on every available transport and run every approved
-   capability request's arrival check against them -- *before* the agent is
-   woken, so news of an arrival is the first thing it reads.
-3. Sample every sensor and record the observations.
-4. Compose the wake message (memory, intent, arrivals, samples, status) and run
-   the agent with its tools until it stops or hits the per-wake spend cap.
+2. Discover endpoints, sample every sensor, record the observations.
+3. Evaluate every standing watch the agent registered -- *before* the agent is
+   woken, so whatever it was watching for is already waiting for it. Watches
+   are evaluated after sampling so a watch can fire on a reading taken seconds
+   ago, not one from the previous wake.
+4. Compose the wake message (memory, intent, fired watches, samples, status)
+   and run the agent with its tools until it stops or hits the per-wake cap.
 5. Save the agent's closing note verbatim, enforce memory budgets (truncate
    verbatim, fold episodic into semantic if needed), make sure a wake is
    pending, and account for what was spent.
@@ -39,6 +40,7 @@ from sensorium.safety import SpendLedger, actuation_policy
 from sensorium.sensors import PhysiologySensor, SensorRegistry
 from sensorium.sensors.synthesized import AdapterSensor, load_adapters, retire_adapter
 from sensorium.transports import Endpoint, TransportRegistry
+from sensorium.watch import WatchContext, WatchTable
 
 # Server-side refusal fallbacks: if the primary model declines a request on
 # safety grounds, the API re-routes by refusal category to an approved fallback
@@ -58,7 +60,7 @@ class WakeOutcome:
     usd: float = 0.0
     outcome: str = ""
     final_text: str = ""
-    arrivals: list[str] = field(default_factory=list)
+    fired_watches: list[str] = field(default_factory=list)
     observations_recorded: int = 0
 
     def render(self) -> str:
@@ -69,8 +71,8 @@ class WakeOutcome:
             f" tokens, ~${self.usd:.3f}, {dur:.0f}s",
             f"  recorded {self.observations_recorded} observation(s)",
         ]
-        if self.arrivals:
-            lines.append("  arrivals: " + "; ".join(self.arrivals))
+        if self.fired_watches:
+            lines.append("  watches fired: " + "; ".join(self.fired_watches))
         if self.final_text:
             lines.append("  note: " + self.final_text.strip().replace("\n", " ")[:400])
         return "\n".join(lines)
@@ -90,6 +92,7 @@ class Runtime:
         self.observations = ObservationStore(self.conn)
         self.wakes = WakeTable(self.conn)
         self.requests = RequestLedger(self.conn)
+        self.watches = WatchTable(self.conn)
         self.memory = MemoryStore(self.config.memory_dir)
         self.spend = SpendLedger(self.conn, self.config)
 
@@ -267,6 +270,17 @@ class Runtime:
                     lines.append(f"    [{r.status}] {r.id} {r.title}")
         else:
             lines.append("  none")
+        lines.append("## watches")
+        active = self.watches.list(active_only=True)
+        if active:
+            for w in active:
+                cd = f" cooldown={w.cooldown_secs / 3600:g}h" if w.cooldown_secs else ""
+                lines.append(
+                    f"    {w.id} [{w.mode}{cd}] {w.predicate['type']}"
+                    f" fired={w.fired_count} -- {w.note[:70]}"
+                )
+        else:
+            lines.append("  none active -- nothing is being watched for")
         lines.append("## wakes")
         pend = self.wakes.pending()
         lines.append(
@@ -286,6 +300,29 @@ class Runtime:
         lines.append("  " + actuation_policy(self.config))
         return "\n".join(lines)
 
+    # ---- watches ------------------------------------------------------------
+
+    def _evaluate_watches(self, endpoints: list[Endpoint], out: WakeOutcome) -> list[str]:
+        """Fire due watches, record them, and fulfill any requests they are linked to."""
+        ctx = WatchContext(endpoints=endpoints, observations=self.observations, now=time.time())
+        parts: list[str] = []
+        for w, evidence in self.watches.evaluate_all(ctx):
+            evidence_text = json.dumps(evidence, default=str)[:400]
+            detail = ""
+            if w.request_id:
+                req = self.requests.fulfill(w.request_id)
+                if req is not None:
+                    detail = f"\nThis fulfils your request {req.id} ({req.title})."
+            msg = (
+                f"WATCH {w.id} FIRED ({w.predicate['type']})\n"
+                f"You registered this watch because: {w.note}\n"
+                f"Evidence: {evidence_text}{detail}"
+            )
+            parts.append(msg)
+            out.fired_watches.append(f"{w.id} {w.predicate['type']}")
+            self.memory.append_entry("episodic", f"[harness] {msg}")
+        return parts
+
     # ---- the wake -----------------------------------------------------------
 
     def wake(
@@ -299,23 +336,18 @@ class Runtime:
             return out
         acct = self.spend.start_run(out.wake_id)
 
-        # 1. Look around, and see whether anything the agent asked for has arrived.
+        # 1. Look around and take readings.
         endpoints = self.discover(timeout=discover_timeout)
-        arrived = self.requests.check_arrivals(endpoints)
-        arrivals_text_parts = []
-        for req, evidence in arrived:
-            evidence_text = json.dumps(evidence, default=str)[:300]
-            msg = f"{req.title} (request {req.id}) has arrived: {evidence_text}"
-            arrivals_text_parts.append(msg)
-            out.arrivals.append(req.title)
-            self.memory.append_entry("episodic", f"[harness] {msg}")
-
-        # 2. Sample everything.
         obs, errors = self.sensors.sample_all()
         out.observations_recorded = self.observations.record_many(obs)
         samples_text = summarize(obs, limit=30)
         if errors:
             samples_text += "\nsensor errors: " + json.dumps(errors)
+
+        # 2. Evaluate the conditions the agent set for itself. Done after
+        #    sampling so a watch can fire on a reading taken moments ago, and
+        #    before the model is called so the news is waiting for it.
+        fired_text_parts = self._evaluate_watches(endpoints, out)
 
         # 3. Compose and run.
         first_wake = not self.memory.read("orientation").strip()
@@ -327,7 +359,7 @@ class Runtime:
         message = wake_message(
             memory_rendered=self.memory.render(),
             intent=wake.intent if wake else None,
-            arrivals="\n".join(arrivals_text_parts),
+            fired_watches="\n\n".join(fired_text_parts),
             samples=samples_text,
             status=self.status_text(),
             nudge=nudge,

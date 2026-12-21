@@ -15,7 +15,7 @@ decision is downstream of that:
   continuity is what was written to the wake table, the memory tiers, the request ledger, and
   the observation store. If it isn't in one of those, it didn't happen.
 - **Everything volatile is in the user turn.** The system prompt is frozen text with a cache
-  breakpoint; memory, intent, arrivals, samples, and status arrive in the first user message.
+  breakpoint; memory, intent, fired watches, samples, and status arrive in the first user message.
   This keeps prompt caching effective across wakes and keeps operator instructions in the
   authoritative channel.
 
@@ -25,7 +25,7 @@ decision is downstream of that:
  ┌──────────────────────────────────────────────────────────────────┐
  │ agent/      runtime.py (the wake loop)  tools.py  prompts.py    │
  ├──────────────────────────────────────────────────────────────────┤
- │ acquisition/  requests (ledger + arrival checks)                 │
+ │ acquisition/  requests (ledger: wants addressed to a person)     │
  │               synthesis (model writes adapter; validate; save)   │
  │               sandbox  (child interpreter, allowlists, timeout)  │
  ├──────────────────────────────────────────────────────────────────┤
@@ -34,13 +34,26 @@ decision is downstream of that:
  │ transports/ Endpoint · Transport protocol · registry             │
  │             simulated · usb · ble · mdns · mqtt                  │
  ├──────────────────────────────────────────────────────────────────┤
- │ observations.py · clock.py · memory/ · safety.py · db.py         │
+ │ observations.py · clock.py · watch.py · memory/ · safety.py · db  │
  └──────────────────────────────────────────────────────────────────┘
 ```
 
 Dependencies point downward only. `transports/` knows nothing about observations;
-`sensors/` knows nothing about the model; `acquisition/` knows nothing about wakes.
-`agent/runtime.py` is the only module that imports from everything.
+`sensors/` knows nothing about the model; `acquisition/` knows nothing about wakes or watches;
+`watch.py` knows about observations and endpoints but nothing about requests (the `request_id` on
+a watch is an opaque string it never dereferences — the runtime does that). `agent/runtime.py` is
+the only module that imports from everything.
+
+## Three mechanisms for "later"
+
+Kept separate deliberately, because an earlier version collapsed two of them and lost generality
+(the story is in [`watches.md`](watches.md)):
+
+| | Carries | Costs | Answers |
+|---|---|---|---|
+| **Wake** (`clock.py`) | an intent | tokens, when it fires | *when should I think?* |
+| **Watch** (`watch.py`) | a predicate + a reason | nothing until it fires | *what should I notice?* |
+| **Request** (`acquisition/`) | a question + a spec | a person's attention | *what should I ask for?* |
 
 ## Transports vs. sensors vs. adapters
 
@@ -66,13 +79,16 @@ work on kinds that did not exist when the harness was written.
 
 1. `spend.can_start()` — refuse if today's cap is reached. Nothing is requested.
 2. `discover()` — every available transport; upsert into the `endpoints` table.
-3. `requests.check_arrivals(endpoints)` — for each **approved** request with an
-   `arrival_check`, evaluate it. A match marks the request `fulfilled` and the news is written
-   into episodic memory *and* the wake message. The agent reads about its own dongle before it
-   does anything else.
-4. `sensors.sample_all()` — record everything; errors are reported, never fatal.
+3. `sensors.sample_all()` — record everything; errors are reported, never fatal.
+4. `_evaluate_watches(endpoints, out)` — build a `WatchContext` (endpoints, observation store,
+   now) and evaluate every active watch. Ordering is deliberate on both sides: *after* sampling,
+   so a watch can fire on a reading taken seconds ago rather than one from the previous wake;
+   *before* the model call, so whatever the agent was watching for is already waiting for it
+   instead of being something it has to go and look for. A fired watch that carries a
+   `request_id` fulfills that request. Each firing is written into episodic memory *and* the
+   wake message, with the agent's own note about why it was watching.
 5. Compose the user message: `memory.render()` (all four tiers with budget headers), the wake's
-   intent, arrivals, samples, `status_text()`, and a nudge on first wake.
+   intent, fired watches, samples, `status_text()`, and a nudge on first wake.
 6. `client.beta.messages.tool_runner(...)` with the frozen system prompt, adaptive thinking,
    configured effort, the tool list, `max_iterations`, and server-side fallbacks. Each yielded
    message's `usage` is added to the spend ledger; the loop stops on `refusal`, `max_tokens`,

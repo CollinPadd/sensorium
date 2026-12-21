@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS wakes (
 );
 CREATE INDEX IF NOT EXISTS wakes_pending ON wakes (fire_at) WHERE fired_at IS NULL;
 
--- Capability requests: the agent asking for a sense it does not have.
+-- Capability requests: the agent asking for a sense it does not have. A request
+-- is a want addressed to a person; it carries no checking logic of its own. If
+-- the agent wants to be told when the want is met, it registers a watch.
 CREATE TABLE IF NOT EXISTS capability_requests (
     id            TEXT PRIMARY KEY,
     created_at    REAL NOT NULL,
@@ -47,13 +49,30 @@ CREATE TABLE IF NOT EXISTS capability_requests (
     rationale     TEXT NOT NULL,
     kind          TEXT NOT NULL,
     spec          TEXT NOT NULL,
-    arrival_check TEXT,
     status        TEXT NOT NULL,
     decided_at    REAL,
     decision_note TEXT,
     fulfilled_at  REAL
 );
 CREATE INDEX IF NOT EXISTS capreq_status ON capability_requests (status, created_at);
+
+-- Standing watches: conditions the agent set for itself, over anything it can
+-- perceive. Rows rather than transcript lines, for the same reason as wakes.
+-- `request_id` is an optional link: a watch that fires fulfills that request.
+CREATE TABLE IF NOT EXISTS watches (
+    id            TEXT PRIMARY KEY,
+    created_at    REAL NOT NULL,
+    note          TEXT NOT NULL,
+    predicate     TEXT NOT NULL,
+    mode          TEXT NOT NULL DEFAULT 'once',
+    cooldown_secs REAL NOT NULL DEFAULT 0,
+    request_id    TEXT,
+    fired_count   INTEGER NOT NULL DEFAULT 0,
+    last_fired_at REAL,
+    last_error    TEXT,
+    retired       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS watches_active ON watches (retired, created_at);
 
 -- Endpoints discovered on a transport, whether or not they are understood yet.
 CREATE TABLE IF NOT EXISTS endpoints (

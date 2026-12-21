@@ -73,12 +73,18 @@ container. The interface (`run_adapter(src, raw) -> list[dict]`) is the right se
 `last_error` to the manifest. Promotion lifts the cap. Retirement keeps the source. The agent
 sees all of this in `status` and can act on it; the harness never deletes an adapter.
 
-## Requests
+## Requests and watches
 
 Nothing is acquired without a human saying yes. `decide()` only transitions `open →
-approved|denied`; a decided request cannot be re-decided. Arrival checks are validated on filing
-(a `transport` check needs a non-empty `match`; an `import` check needs a module name). The
-harness evaluates checks only for `approved` requests.
+approved|denied`; a decided request cannot be re-decided. A request carries no checking logic, so
+there is no path by which filing one causes the harness to do anything.
+
+Watches are read-only by construction: a predicate is a declarative dict, never code, validated
+against a closed set of eight types at registration time. There is no user-supplied expression to
+evaluate and nothing in `watch.py` that can write. A watch's only effects are to appear in the
+wake message, to append an episodic entry, and — if it carries a `request_id` — to mark that one
+request fulfilled. A malformed predicate records `last_error` on its row and the wake continues;
+a broken watch cannot take down a wake, and an exception inside evaluation is caught per watch.
 
 ## Data the agent handles
 

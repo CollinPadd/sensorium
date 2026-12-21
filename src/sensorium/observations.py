@@ -137,13 +137,17 @@ class ObservationStore:
         )
         return [(r["entity"], r["n"], r["newest"]) for r in cur.fetchall()]
 
-    def count(self, *, since: float | None = None) -> int:
-        if since is None:
-            cur = self._conn.execute("SELECT COUNT(*) AS n FROM observations")
-        else:
-            cur = self._conn.execute(
-                "SELECT COUNT(*) AS n FROM observations WHERE ts >= ?", (since,)
-            )
+    def count(self, *, since: float | None = None, kind_prefix: str | None = None) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            clauses.append("ts >= ?")
+            params.append(since)
+        if kind_prefix:
+            clauses.append("kind LIKE ?")
+            params.append(f"{kind_prefix}%")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = self._conn.execute(f"SELECT COUNT(*) AS n FROM observations{where}", params)
         return int(cur.fetchone()["n"])
 
     def span(self) -> tuple[float, float] | None:

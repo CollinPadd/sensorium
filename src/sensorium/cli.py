@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("wakes", help="list pending wakes")
     sub.add_parser("memory", help="print all memory tiers")
 
+    wt = sub.add_parser("watches", help="list the conditions the agent set for itself")
+    wt.add_argument("--all", action="store_true", help="include retired watches")
+
     args = p.parse_args(argv)
     cfg = Config()
     if args.root:
@@ -151,6 +154,11 @@ def _dispatch(args: argparse.Namespace, rt) -> int:  # type: ignore[no-untyped-d
 
     if args.cmd == "memory":
         print(rt.memory.render())
+        return 0
+
+    if args.cmd == "watches":
+        ws = rt.watches.list(active_only=not args.all)
+        print("\n\n".join(w.render() for w in ws) if ws else "no watches")
         return 0
 
     return 2

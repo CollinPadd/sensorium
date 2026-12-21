@@ -1,4 +1,4 @@
-from sensorium.acquisition.requests import KINDS, CapabilityRequest, RequestLedger, evaluate_arrival
+from sensorium.acquisition.requests import KINDS, CapabilityRequest, RequestLedger
 from sensorium.acquisition.sandbox import SandboxViolation, run_adapter, validate_source
 from sensorium.acquisition.synthesis import (
     AdapterSpec,
@@ -15,7 +15,6 @@ __all__ = [
     "RequestLedger",
     "SandboxViolation",
     "ValidationReport",
-    "evaluate_arrival",
     "run_adapter",
     "save_adapter",
     "synthesize_adapter",

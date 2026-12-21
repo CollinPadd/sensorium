@@ -155,17 +155,13 @@ def build_tools(rt: Runtime) -> list:
 
     @beta_tool
     def request_capability(
-        title: str,
-        question: str,
-        rationale: str,
-        kind: str,
-        spec_json: str = "{}",
-        arrival_check_json: str = "",
+        title: str, question: str, rationale: str, kind: str, spec_json: str = "{}"
     ) -> str:
         """Ask the person who provisions for you for a new capability.
 
-        Write it so they can decide in a minute. Include an arrival check whenever the
-        thing will physically or logically show up, so the harness can notice for you.
+        Write it so they can decide in a minute. This files the want; it does not watch
+        for it. If you want to be told when it turns up, register a watch as well and
+        pass this request's id, so firing the watch fulfils the request.
 
         Args:
             title: Short name, e.g. "RTL-SDR dongle (USB)".
@@ -174,23 +170,14 @@ def build_tools(rt: Runtime) -> list:
             kind: One of hardware, software, network, permission, credential.
             spec_json: JSON object with concrete details: device model, estimated cost,
                 interface, package name, host, etc.
-            arrival_check_json: JSON object. Either {"transport": "usb", "match": {"vid": "0bda",
-                "pid": "2838"}} for something that appears on a transport, or
-                {"import": "bleak"} for a Python package. Empty if nothing will "arrive".
         """
         try:
             spec = json.loads(spec_json or "{}")
-            check = json.loads(arrival_check_json) if arrival_check_json.strip() else None
         except ValueError as exc:
             return f"invalid JSON: {exc}"
         try:
             req = rt.requests.file(
-                title=title,
-                question=question,
-                rationale=rationale,
-                kind=kind,
-                spec=spec,
-                arrival_check=check,
+                title=title, question=question, rationale=rationale, kind=kind, spec=spec
             )
         except ValueError as exc:
             return f"rejected: {exc}"
@@ -218,6 +205,80 @@ def build_tools(rt: Runtime) -> list:
             return "withdrawn:\n" + rt.requests.withdraw(request_id, note).render()
         except (KeyError, ValueError) as exc:
             return f"cannot withdraw: {exc}"
+
+    # ---- watching ----------------------------------------------------------
+
+    @beta_tool
+    def register_watch(
+        note: str,
+        predicate_json: str,
+        mode: str = "once",
+        cooldown_hours: float = 24.0,
+        request_id: str = "",
+    ) -> str:
+        """Set a standing condition over anything you can perceive. The harness evaluates it
+        on every wake and hands you your own note back when it fires, so you do not have to
+        remember to go and look.
+
+        This costs nothing per wake. Prefer it over scheduling a wake whose only purpose is
+        to check whether something happened yet.
+
+        Args:
+            note: Why you are watching, in your own words. A future you with no memory of
+                forming this intention reads exactly this sentence when it fires.
+            predicate_json: JSON object. One of:
+                {"type":"endpoint_present","transport":"usb","match":{"vid":"0bda","pid":"2838"}}
+                {"type":"endpoint_absent","transport":"ble","match":{"local_name":"EnvSense-01"}}
+                {"type":"kind_exists","kind_prefix":"ais."}
+                {"type":"count_reaches","kind_prefix":"ais.position","n":500}
+                {"type":"threshold","kind":"env.temperature_c","field":"c","op":">","value":28}
+                {"type":"silence","kind_prefix":"env.","secs":172800}
+                {"type":"entity_seen","entity":"366123456","kind_prefix":"ais."}
+                {"type":"module_importable","module":"bleak"}
+                threshold and silence and entity_seen accept an optional "entity".
+            mode: "once" (retires after firing) or "recurring".
+            cooldown_hours: For recurring watches, the minimum gap between firings.
+                Required to be at least 1/60 h; without it a threshold fires every wake.
+            request_id: Optional capability request this watch fulfils when it fires.
+        """
+        try:
+            predicate = json.loads(predicate_json)
+        except ValueError as exc:
+            return f"invalid JSON: {exc}"
+        if not isinstance(predicate, dict):
+            return "predicate_json must be a JSON object"
+        if request_id and rt.requests.get(request_id) is None:
+            return f"no such request {request_id!r}"
+        try:
+            w = rt.watches.register(
+                note=note,
+                predicate=predicate,
+                mode=mode,
+                cooldown_secs=cooldown_hours * 3600 if mode == "recurring" else 0.0,
+                request_id=request_id or None,
+            )
+        except ValueError as exc:
+            return f"rejected: {exc}"
+        return "watching:\n" + w.render()
+
+    @beta_tool
+    def list_watches(include_retired: bool = False) -> str:
+        """Show the conditions you are currently watching for, and how often each has fired.
+
+        Args:
+            include_retired: Also show watches that have retired or that you retired.
+        """
+        ws = rt.watches.list(active_only=not include_retired)
+        return "\n\n".join(w.render() for w in ws) if ws else "no watches"
+
+    @beta_tool
+    def retire_watch(watch_id: str) -> str:
+        """Stop watching for something. Its history is kept.
+
+        Args:
+            watch_id: The watch id from list_watches.
+        """
+        return "retired" if rt.watches.retire(watch_id) else f"no active watch {watch_id!r}"
 
     # ---- intending ---------------------------------------------------------
 
@@ -305,7 +366,7 @@ def build_tools(rt: Runtime) -> list:
 
     @beta_tool
     def status() -> str:
-        """Sensors, adapters, transports, memory budgets, spend, and pending wakes, in one view."""
+        """Sensors, adapters, transports, memory budgets, watches, wakes and spend, in one view."""
         return rt.status_text()
 
     return [
@@ -319,6 +380,9 @@ def build_tools(rt: Runtime) -> list:
         request_capability,
         list_requests,
         withdraw_request,
+        register_watch,
+        list_watches,
+        retire_watch,
         schedule_wake,
         cancel_wake,
         list_wakes,

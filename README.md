@@ -36,14 +36,25 @@ That sentence is the whole design brief. An intention survived two weeks and a f
 context resets because it was stored as a *scheduled check*, not as a line in a transcript. The
 agent had a standing want, a way to detect fulfillment, and a sense of its own continuity.
 
-Sensorium generalizes that into a harness with five parts, none of which know what a ferry is:
+The temptation is to implement that sentence literally — a feature that checks a bus for a thing
+you asked for. This harness did exactly that at first, and it was the wrong altitude. The agent
+wasn't using a feature; it had *independently decided* to look, and kept deciding for two weeks.
+Checking for a dongle is one condition an agent might set for itself. So the mechanism here is
+the general one — **standing watches** over anything the agent can perceive — and arrival is one
+predicate out of eight. The ones that aren't arrivals turn out to matter more: a sense going
+quiet, enough data finally accumulating to look for a rhythm, something you named coming back.
+[`docs/watches.md`](docs/watches.md) describes the mistake and the fix, because the reasoning is
+the interesting part.
+
+Six parts, none of which know what a ferry is:
 
 | Part | What it is | Why it's shaped that way |
 |---|---|---|
 | **Observations** | One append-only record type every sensor emits: `kind`, `entity`, `value`, `ts`, `confidence` | So a sensor nobody anticipated is queryable with the same tool as a built-in one |
-| **Wakes** | Rows in a table: *when*, *why* (in the agent's words), *how often* | Intentions must outlive the context window that formed them |
+| **Wakes** | *When to think.* Rows in a table: when, why (in the agent's words), how often | Intentions must outlive the context window that formed them |
+| **Watches** | *What to notice.* A predicate over anything perceivable + the agent's own reason, evaluated every wake | Free per wake, so the agent never needs a wake whose only job is to go and check |
 | **Memory** | Four Markdown tiers with hard token budgets; episodic folds into semantic when full | Unbounded memory gets re-read every wake; budgets force the agent to decide what mattered |
-| **Capability requests** | The agent asks for hardware/software/permission with the *question it can't answer*, a spec, and a machine-checkable **arrival check** | The harness, not the human, watches for arrival on every wake |
+| **Capability requests** | *What to ask for.* The question it can't answer, a rationale, a spec — and no checking logic | A want addressed to a person; noticing it was met is a separate decision the agent makes |
 | **Adapters** | `parse(raw) -> observations`, written by the model from a probe, validated in a sandbox, promoted out of quarantine after clean runs | New senses without a code change here |
 
 Transports (USB, BLE, mDNS, MQTT, simulated) sit underneath and only know how to *find* things
@@ -57,23 +68,23 @@ code it wrote itself to an endpoint the transport merely noticed.
           │  wake fires (its intent is the first thing the agent reads) │
           └──────────────────────────┬──────────────────────────────────┘
                                      ▼
-   discover endpoints on every available transport
+   discover endpoints · sample every sensor → observations
                                      ▼
-   run every APPROVED request's arrival_check against them ──► "X has arrived" ─┐
-                                                                                │
-   sample every sensor (built-in + agent-written adapters) → observations       │
+   evaluate every standing WATCH (after sampling, so a watch can fire on a
+   reading taken seconds ago; before the model, so the news is already waiting) ─┐
                                      ▼                                          │
-   compose: memory tiers · intent · arrivals · samples · status ◄───────────────┘
+   compose: memory tiers · intent · fired watches + their reasons · samples ◄────┘
                                      ▼
    agent runs with tools until done or per-wake $ cap ───► observe / discover / probe
                                      │                      write_adapter / request_capability
-                                     ▼                      schedule_wake / remember
+                                     ▼                      register_watch / schedule_wake
    save closing note verbatim · enforce budgets (truncate verbatim, fold episodic)
    guarantee a pending wake · account spend from response.usage
 ```
 
 The agent's tools are deliberately few and general. There is no `read_temperature`. There is
-`observe`, which reads any kind, and `write_adapter`, which makes new kinds exist.
+`observe`, which reads any kind; `write_adapter`, which makes new kinds exist; and
+`register_watch`, which notices anything.
 
 ## What a session looks like
 
@@ -82,29 +93,33 @@ Illustrative, from the simulated world (real output varies; the model writes its
 ```
 $ sensorium wake
 wake (manual): completed
-  7 model turn(s), 31k in / 2.1k out tokens, ~$0.21, 48s
+  9 model turn(s), 34k in / 2.4k out tokens, ~$0.23, 51s
   recorded 3 observation(s)
   note: First wake. Two endpoints reachable: a BLE environmental sensor with a clean GATT
         table, and an mDNS service with terse JSON. I wrote an adapter for the BLE sensor
         (quarantined; three kinds). Filed one request: an RTL-SDR, because nothing I can
-        currently reach tells me anything about the world outside this room. Next wake in 6h
-        to see whether the readings have a daily rhythm.
+        currently reach tells me anything about the world outside this room — and set a
+        watch so I find out the moment it's on the bus. Also watching for the env readings
+        going quiet, since a quarantined adapter is the likeliest thing here to break.
 
-$ sensorium requests list
-[open] 3f9a1c2b7e  RTL-SDR dongle (USB)  (hardware, filed 0h ago)
-  question:  What moves within VHF range of this device, and on what schedule?
-  rationale: AIS and ADS-B are unencrypted and carry the transmitter's own GPS fix, so I can
-             map traffic without knowing where I am. ~$40 one-time.
-  spec:      {"device":"RTL-SDR Blog V4","interface":"usb","est_cost_usd":40}
-  arrival:   {"transport":"usb","match":{"vid":"0bda","pid":"2838"}}
+$ sensorium watches
+[once] 7b31c0d4e2  endpoint_present  (filed 0h ago, fired 0x)
+  watching:  {"type":"endpoint_present","transport":"usb","match":{"vid":"0bda","pid":"2838"}}
+  because:   I asked for an SDR and I want to know the moment it's on the bus.
+  fulfills:  request 3f9a1c2b7e
+[recurring] 91a7f0c558  silence  (filed 0h ago, fired 0x)
+  watching:  {"type":"silence","kind_prefix":"env.","secs":172800}
+  because:   If env readings stop I want to know; it means the sensor or its battery died.
+  cooldown:  24h
 
 $ sensorium requests approve 3f9a1c2b7e --note "ordered"
 $ sensorium --sim-elapsed 600 wake        # simulated dongle is now on the bus
 wake 8c1d…: completed
-  arrivals: RTL-SDR dongle (USB)
-  note: It's here. The harness saw it before I did — 0bda:2838 on the bus. It's an IQ device,
-        not something I can parse, so I've asked for rtl_ais to be run as a process and
-        scheduled a nightly wake to look for AIS sentences in the topic it will publish to.
+  watches fired: 7b31c0d4e2 endpoint_present
+  note: It's here. The watch caught it before I thought to look — 0bda:2838 on the bus. It's
+        an IQ device, not something I can parse, so I've asked for rtl_ais to be run as a
+        process, and set a count_reaches watch for 500 AIS fixes so I don't start hunting for
+        a schedule before I have enough of them.
 ```
 
 ## Data model
@@ -119,14 +134,28 @@ being told.
 time, not the actual firing time, so a late wake doesn't drift the series. A wake with an empty
 intent, or a recurrence under 60 s, is refused: that's a timer or a poll loop, not an intention.
 
-**CapabilityRequest** — `title`, `question`, `rationale`, `kind ∈ {hardware, software, network,
-permission, credential}`, `spec`, `arrival_check`, `status ∈ {open, approved, denied, fulfilled,
-withdrawn}`. Arrival checks come in two shapes:
+**Watch** — `predicate`, `note` (the agent's own reason, handed back verbatim when it fires),
+`mode ∈ {once, recurring}`, `cooldown_secs`, optional `request_id`. Eight predicate types:
 
 ```json
-{"transport": "usb", "match": {"vid": "0bda", "pid": "2838"}}
-{"import": "bleak"}
+{"type": "endpoint_present", "transport": "usb", "match": {"vid": "0bda", "pid": "2838"}}
+{"type": "silence",          "kind_prefix": "env.", "secs": 172800}
+{"type": "count_reaches",    "kind_prefix": "ais.position", "n": 500}
+{"type": "threshold",        "kind": "self.thermal_c", "field": "soc.cpu", "op": ">", "value": 70}
+{"type": "entity_seen",      "entity": "366123456", "kind_prefix": "ais."}
+{"type": "kind_exists",      "kind_prefix": "ais."}
+{"type": "endpoint_absent",  "transport": "ble", "match": {"local_name": "EnvSense-01"}}
+{"type": "module_importable", "module": "bleak"}
 ```
+
+`silence` deliberately does not fire when nothing was ever heard — never having a sense isn't the
+same as losing one. `recurring` requires a cooldown ≥ 60 s, or a threshold watch fires every wake
+and becomes noise.
+
+**CapabilityRequest** — `title`, `question`, `rationale`, `kind ∈ {hardware, software, network,
+permission, credential}`, `spec`, `status ∈ {open, approved, denied, fulfilled, withdrawn}`. No
+checking logic: a request is a want addressed to a person. A watch linked by `request_id`
+fulfills it when it fires.
 
 **Adapter** — a directory: `manifest.json` (endpoint, `kind_prefix`, `read_params`, `status`,
 `clean_runs`) + `adapter.py` (`def parse(raw) -> list[dict]`). Starts in `quarantine` with
@@ -149,7 +178,8 @@ agent's own recent voice, kept raw on purpose.
 | `mqtt` | `paho-mqtt` | subscribe `#` briefly, sample each topic | more samples | last message | Subscribe-only; no publish method exists |
 
 Every transport is optional. A missing library shows up as *unavailable, with a reason* — which
-the agent can file a `software` request about, with `{"import": "bleak"}` as its arrival check.
+the agent can file a `software` request about, and watch for with
+`{"type": "module_importable", "module": "bleak"}`.
 
 ## Safety envelope
 
@@ -179,9 +209,9 @@ Short version: Termux + `termux-api`, a foreground service via `termux-services`
 ## Tests and evals
 
 ```
-pytest                               # 42 tests, no credentials: store, wakes, memory, sandbox,
-                                     #   requests, simulated transport, adapter quarantine,
-                                     #   and the wake loop against a fake model
+pytest                               # 69 tests, no credentials: store, wakes, watches, memory,
+                                     #   sandbox, requests, simulated transport, adapter
+                                     #   quarantine, and the wake loop against a fake model
 python evals/run_evals.py            # 13 adversarial adapter sources must be rejected,
                                      #   2 benign ones must run
 python evals/run_evals.py --online   # model writes adapters for both simulated endpoints;
@@ -193,16 +223,17 @@ python evals/run_evals.py --online   # model writes adapters for both simulated 
 ```
 src/sensorium/
   observations.py       Observation + ObservationStore (append-only, SQLite)
-  clock.py              Wake + WakeTable
+  clock.py              Wake + WakeTable          -- when to think
+  watch.py              Watch + WatchTable + 8 predicates -- what to notice
   memory/               tiers with budgets; model-driven folding
   transports/           protocol + simulated, usb, ble, mdns, mqtt
   sensors/              Sensor protocol, PhysiologySensor, AdapterSensor (quarantine)
-  acquisition/          RequestLedger + arrival checks; sandbox; driver synthesis
-  agent/                frozen system prompt, tools, the wake loop
+  acquisition/          RequestLedger; sandbox; driver synthesis
+  agent/                frozen system prompt, 19 tools, the wake loop
   safety.py             spend ledger, actuation policy
   cli.py                operator commands
 evals/                  offline sandbox corpus; online synthesis eval
-docs/                   architecture, capability acquisition, safety model, Thor deployment
+docs/                   architecture, watches, capability acquisition, safety, Thor deployment
 ```
 
 ## Status and roadmap

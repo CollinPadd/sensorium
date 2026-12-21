@@ -1,8 +1,8 @@
 """The wake loop, exercised with a stand-in for the model.
 
 The fake client yields one assistant message and stops, which is enough to
-check everything the *harness* is responsible for around the model: arrival
-detection before the agent wakes, sampling and recording, verbatim capture,
+check everything the *harness* is responsible for around the model: watches
+evaluated before the agent wakes, sampling and recording, verbatim capture,
 budget enforcement, auto-scheduling, spend accounting, and the refusal path.
 """
 
@@ -61,24 +61,25 @@ def cfg(tmp_path):
     return c
 
 
+SDR_PREDICATE = {
+    "type": "endpoint_present",
+    "transport": "usb",
+    "match": {"vid": "0bda", "pid": "2838"},
+}
+
+
 def test_wake_orchestration_end_to_end(cfg):
     client = _FakeClient([_msg("Looked around. Nothing yet. Scheduled a check.")])
     rt = Runtime(cfg, client=client, sim_elapsed=0)
-    # Agent (in a previous life) asked for the dongle; operator approved it.
-    req = rt.requests.file(
-        title="RTL-SDR",
-        question="q",
-        rationale="r",
-        kind="hardware",
-        spec={},
-        arrival_check={"transport": "usb", "match": {"vid": "0bda", "pid": "2838"}},
-    )
+    # Agent (in a previous life) asked for the dongle and set its own watch.
+    req = rt.requests.file(title="RTL-SDR", question="q", rationale="r", kind="hardware", spec={})
     rt.requests.decide(req.id, approve=True)
+    rt.watches.register(note="waiting on the SDR", predicate=SDR_PREDICATE, request_id=req.id)
 
     out = rt.wake()
     assert out.outcome == "completed"
     assert out.iterations == 1
-    assert out.arrivals == []  # dongle not present at sim_elapsed=0
+    assert out.fired_watches == []  # dongle not present at sim_elapsed=0
     assert out.observations_recorded >= 0  # physiology is best-effort on any OS
     assert "Looked around" in rt.memory.read("verbatim")
     assert rt.wakes.pending(), "harness must guarantee a pending wake"
@@ -93,23 +94,63 @@ def test_wake_orchestration_end_to_end(cfg):
     rt.close()
 
 
-def test_arrival_is_detected_before_agent_wakes(cfg):
+def test_fired_watch_reaches_the_agent_before_it_acts(cfg):
     client = _FakeClient([_msg("It arrived.")])
     rt = Runtime(cfg, client=client, sim_elapsed=10_000)  # dongle present
     req = rt.requests.file(
-        title="RTL-SDR dongle",
-        question="q",
-        rationale="r",
-        kind="hardware",
-        spec={},
-        arrival_check={"transport": "usb", "match": {"vid": "0bda", "pid": "2838"}},
+        title="RTL-SDR dongle", question="q", rationale="r", kind="hardware", spec={}
     )
     rt.requests.decide(req.id, approve=True)
+    w = rt.watches.register(
+        note="I have been checking the bus since I asked.",
+        predicate=SDR_PREDICATE,
+        request_id=req.id,
+    )
+
     out = rt.wake()
-    assert out.arrivals == ["RTL-SDR dongle"]
+    assert out.fired_watches == [f"{w.id} endpoint_present"]
     assert rt.requests.get(req.id).status == "fulfilled"
-    assert "has arrived" in client.calls[0]["messages"][0]["content"]
-    assert "has arrived" in rt.memory.read("episodic")
+
+    sent = client.calls[0]["messages"][0]["content"]
+    assert "WATCH" in sent and "FIRED" in sent
+    assert "I have been checking the bus since I asked." in sent  # its own reason, handed back
+    assert f"fulfils your request {req.id}" in sent
+    assert "FIRED" in rt.memory.read("episodic")
+    rt.close()
+
+
+def test_a_watch_that_is_not_an_arrival_fires_through_the_same_path(cfg):
+    """A sense going quiet is not an arrival, and needs no request at all."""
+    from sensorium.observations import Observation
+
+    client = _FakeClient([_msg("The BLE sensor has gone quiet.")])
+    rt = Runtime(cfg, client=client)
+    rt.observations.record(
+        Observation(sensor="s", kind="env.temperature_c", value={"c": 21}, ts=time.time() - 200_000)
+    )
+    w = rt.watches.register(
+        note="If env readings stop I want to know; it means the sensor or its battery died.",
+        predicate={"type": "silence", "kind_prefix": "env.", "secs": 172_800},
+    )
+    out = rt.wake()
+    assert out.fired_watches == [f"{w.id} silence"]
+    assert "quiet_for_secs" in client.calls[0]["messages"][0]["content"]
+    rt.close()
+
+
+def test_watches_see_readings_taken_this_wake(cfg):
+    """Sampling happens before evaluation, so a watch can fire on a fresh reading."""
+    client = _FakeClient([_msg("ok")])
+    rt = Runtime(cfg, client=client)
+    w = rt.watches.register(
+        note="tell me once I can perceive anything about myself",
+        predicate={"type": "kind_exists", "kind_prefix": "self."},
+    )
+    out = rt.wake()
+    # PhysiologySensor emits self.* on Linux/Android; on Windows it may emit
+    # nothing, in which case the watch correctly does not fire.
+    fired = out.fired_watches == [f"{w.id} kind_exists"]
+    assert fired == (rt.observations.count(kind_prefix="self.") > 0)
     rt.close()
 
 
