@@ -1,0 +1,12 @@
+[
+  {
+    "address": "ble:AA:BB:CC:DD:EE:01",
+    "why": "Documented GATT table; the adapter should decode three little-endian ints with units.",
+    "expect_kind_substrings": ["temperature", "humidity", "pressure"]
+  },
+  {
+    "address": "mdns:_openthing._tcp.local.",
+    "why": "Undocumented one-letter JSON keys; the adapter should infer lux/occupancy/battery from samples and flag uncertainty.",
+    "expect_kind_substrings": ["lux", "occup"]
+  }
+]

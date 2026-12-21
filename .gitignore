@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime state: observations, memory tiers, wake table, synthesized adapters.
+var/
+*.sqlite
+*.sqlite-journal
+.env
