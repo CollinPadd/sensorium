@@ -303,3 +303,7 @@ What's next, roughly in order:
 MIT. Lineage: the design brief is a paraphrase of one agent's experience as reported in the
 LessWrong post above; the "Heartwood" harness described there is that author's own, and this
 is an independent implementation of the ideas, not a port.
+
+---
+
+Built by [Collin Paddock](https://github.com/CollinPadd).
