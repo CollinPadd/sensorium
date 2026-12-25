@@ -269,7 +269,7 @@ src/sensorium/
   provisioner.py        the person's standing note -- price and promises, never direction
   cli.py                operator commands
 evals/                  offline sandbox corpus; online synthesis eval
-docs/                   architecture, watches, capability acquisition, safety, Thor deployment
+docs/                   architecture, watches, capability acquisition, safety, Thor deployment, field notes
 ```
 
 ## Status and roadmap
